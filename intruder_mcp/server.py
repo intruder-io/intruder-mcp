@@ -7,7 +7,7 @@ from typing import Any, Optional, List, Dict
 from mcp.server.fastmcp import FastMCP
 from mcp.types import Icon
 from intruder_mcp.api_client import IntruderAPI
-from intruder_mcp.enums import ScanFrequencyEnum, NetworkService, Target
+from intruder_mcp.enums import ScanFrequencyEnum, NetworkService, Target, Issue, Occurrence
 
 
 def _parse_iso8601(value: str) -> datetime:
@@ -36,6 +36,37 @@ def _format_target(target: Target) -> str:
     line += f" ({target.target_status.value})"
     if target.hostnames and target.hostnames != [target.address]:
         line += f", hostnames: {', '.join(target.hostnames)}"
+    tags = [tag for tag in target.tags or [] if tag]
+    if tags:
+        line += f", tags: {', '.join(tags)}"
+    return line
+
+
+def _format_issue(issue: Issue) -> str:
+    details = [issue.severity]
+    if issue.exploit_likelihood:
+        details.append(f"exploit likelihood: {issue.exploit_likelihood.value}")
+    if issue.cvss_score is not None:
+        details.append(f"CVSS {issue.cvss_score}")
+    if issue.first_seen_at:
+        details.append(f"first seen {_format_date(issue.first_seen_at)}")
+    return f"{issue.id} - {issue.title} ({', '.join(details)})"
+
+
+def _format_occurrence(occurrence: Occurrence, issue_cves: List[str]) -> str:
+    line = f"{occurrence.id} - {occurrence.target}:{occurrence.port}/{occurrence.protocol}"
+    if occurrence.first_seen_at:
+        line += f", first seen {_format_date(occurrence.first_seen_at)}"
+    if occurrence.snoozed:
+        line += f", snoozed ({occurrence.snooze_reason}"
+        if occurrence.snooze_until:
+            line += f" until {occurrence.snooze_until.isoformat()}"
+        if occurrence.snooze_details:
+            line += f': "{_indent(occurrence.snooze_details)}"'
+        line += ")"
+    # CVEs are listed once for the issue, so only show an occurrence's own when they differ
+    if issue_cves and set(occurrence.cves or []) != set(issue_cves):
+        line += f", CVEs: {', '.join(occurrence.cves) if occurrence.cves else 'none'}"
     return line
 
 
@@ -97,7 +128,7 @@ def main():
     @mcp.tool()
     async def list_targets() -> str:
         """
-        List all targets in the Intruder account with their IDs, IP address and hostnames (when scanned) and status (one of 'live', 'license_exceeded', 'unscanned', 'unresponsive', 'agent_uninstalled').
+        List all targets in the Intruder account with their IDs, IP address and hostnames (when scanned), status (one of 'live', 'license_exceeded', 'unscanned', 'unresponsive', 'agent_uninstalled') and tags.
         """
 
         targets = api.list_targets_all()
@@ -189,36 +220,73 @@ def main():
     async def list_issues(target_addresses: Optional[List[str]] = None,
                          tag_names: Optional[List[str]] = None,
                          snoozed: Optional[bool] = None,
-                         severity: Optional[str] = None) -> str:
+                         severity: Optional[str] = None,
+                         exploit_likelihood: Optional[str] = None,
+                         since: Optional[str] = None) -> str:
         """
-        List issues in the Intruder account with optional filters.
+        List the open issues from the latest scan results, with optional filters. Each issue shows its severity,
+        exploit likelihood, CVSS score and when it was first found.
+        Use get_issue for an issue's description and remediation, list_occurrences for where it occurs and its CVEs,
+        and list_fixed_occurrences for what has been fixed.
 
         Args:
             target_addresses: Filter by a list of target addresses
             tag_names: Filter by a list of tag names
             snoozed: Filter by snoozed status (true or false)
             severity: Filter by severity level (one of 'critical', 'high', 'medium', 'low')
+            exploit_likelihood: Filter by exploit likelihood (one of 'known', 'very_likely', 'likely', 'unlikely',
+                'rare', 'unknown'). 'known' means it's known to be exploited in the wild.
+            since: Only issues with an occurrence first found at or after this time, i.e. new issues (ISO 8601 date
+                or date-time, e.g. 2026-01-15 or 2026-01-15T00:00:00Z; UTC if no offset is given)
         """
         issues = api.list_issues_all(
             target_addresses=target_addresses,
             tag_names=tag_names,
             snoozed=snoozed,
-            severity=severity
+            severity=severity,
+            exploit_likelihood=exploit_likelihood,
+            since=_parse_iso8601_utc(since) if since else None,
         )
-        formatted = [f"{issue.id} - {issue.title} ({issue.severity})" for issue in issues]
-        return "\n".join(formatted)
+        return "\n".join(_format_issue(issue) for issue in issues) or "No issues found"
 
     @mcp.tool()
-    async def list_scans(status: Optional[str] = None, scan_type: Optional[str] = None) -> str:
+    async def get_issue(issue_id: int) -> str:
         """
-        List scans in the Intruder account with optional filters.
+        Get an open issue's details, including Intruder's description of it and how to fix it.
+
+        Args:
+            issue_id: The ID of the issue (as returned by list_issues)
+        """
+        issue = next(api.list_issues_all(issue_ids=[issue_id]), None)
+        if not issue:
+            return f"Issue {issue_id} isn't in the latest scan results"
+        details = [
+            _format_issue(issue),
+            f"Category: {issue.vulnerability_category or '(none)'}",
+            "",
+            "Description:",
+            issue.description,
+            "",
+            "Remediation:",
+            issue.remediation,
+        ]
+        return "\n".join(details)
+
+    @mcp.tool()
+    async def list_scans(status: Optional[str] = None, scan_type: Optional[str] = None,
+                         tag_names: Optional[List[str]] = None, since: Optional[str] = None) -> str:
+        """
+        List scans in the Intruder account, newest first, with their name, type, status and creation date.
 
         Args:
             status: Filter by scan status (in_progress, completed, cancelled, cancelled_no_active_targets,
                    cancelled_no_valid_targets, analysing_results)
             scan_type: Filter by scan type (assessment_schedule, new_service, cloudbot_new_target,
                      rapid_remediation, advisory, cloud_security, container_image)
-        
+            tag_names: Only scans that included targets with any of these tags
+            since: Only scans created at or after this time (ISO 8601 date or date-time, e.g. 2026-01-15 or
+                2026-01-15T00:00:00Z; UTC if no offset is given)
+
         The scan_type parameters mean:
             - assessment_schedule: Scans that run on a regular schedule
             - new_service: Scans that are triggered when a new service is exposed on a target
@@ -228,9 +296,17 @@ def main():
             - cloud_security: Scans of cloud accounts, checking the configuration of the resources in the cloud account
             - container_image: Scans of container images for vulnerabilities
         """
-        scans = api.list_scans_all(status=status, scan_type=scan_type)
-        formatted = [f"{scan.id} - {scan.scan_type} ({scan.status})" for scan in scans]
-        return "\n".join(formatted)
+        cutoff = _parse_iso8601_utc(since) if since else None
+        formatted = []
+        for scan in api.list_scans_all(status=status, scan_type=scan_type, tag_names=tag_names):
+            # newest first, so stop paging at the first scan before the cutoff
+            if cutoff and scan.created_at < cutoff:
+                break
+            line = f"{scan.id} - {scan.scan_type} ({scan.status}), created {_format_date(scan.created_at)}"
+            if scan.name:
+                line += f', name: "{scan.name}"'
+            formatted.append(line)
+        return "\n".join(formatted) or "No scans found"
 
     @mcp.tool()
     async def list_tags(target_address: Optional[str] = None) -> str:
@@ -252,24 +328,82 @@ def main():
     async def list_occurrences(issue_id: int,
                              target_addresses: Optional[List[str]] = None,
                              tag_names: Optional[List[str]] = None,
-                             snoozed: Optional[bool] = None) -> str:
+                             snoozed: Optional[bool] = None,
+                             since: Optional[str] = None) -> str:
         """
-        List all occurrences for a specific issue with optional filters.
+        List all occurrences for a specific issue with optional filters: where it occurs, when each was first found
+        and whether it's snoozed. The issue's CVEs are listed first; an occurrence only lists its own CVEs when they
+        differ from the issue's.
 
         Args:
             issue_id: The ID of the issue to list occurrences for
             target_addresses: Filter by a list of target addresses
             tag_names: Filter by a list of tag names
             snoozed: Filter by snoozed status (true or false)
+            since: Only occurrences first found at or after this time (ISO 8601 date or date-time, e.g. 2026-01-15
+                or 2026-01-15T00:00:00Z; UTC if no offset is given)
         """
-        occurrences = api.get_issue_occurrences_all(
+        occurrences = list(api.get_issue_occurrences_all(
             issue_id=issue_id,
             target_addresses=target_addresses,
             tag_names=tag_names,
-            snoozed=snoozed
-        )
-        formatted = [f"{occ.id} - {occ.target}:{occ.port}/{occ.protocol}" for occ in occurrences]
+            snoozed=snoozed,
+            since=_parse_iso8601_utc(since) if since else None,
+        ))
+        if not occurrences:
+            return "No occurrences found"
+        cves = list(dict.fromkeys(cve for occurrence in occurrences for cve in occurrence.cves or []))
+        formatted = [f"CVEs: {', '.join(cves)}"] if cves else []
+        formatted.extend(_format_occurrence(occurrence, cves) for occurrence in occurrences)
         return "\n".join(formatted)
+
+    @mcp.tool()
+    async def list_fixed_occurrences(remediated_after: Optional[str] = None,
+                                     remediated_before: Optional[str] = None,
+                                     target_addresses: Optional[List[str]] = None,
+                                     tag_names: Optional[List[str]] = None,
+                                     severity: Optional[str] = None,
+                                     offset: int = 0) -> str:
+        """
+        List issue occurrences that have been fixed, most recently fixed first, with when each was first found and
+        when it was fixed. Use it to report what has been fixed over a period.
+        Returns up to 100 per call. If there are more, call again with the offset given.
+
+        Args:
+            remediated_after: Only occurrences fixed at or after this time (ISO 8601 date or date-time, e.g.
+                2026-01-15 or 2026-01-15T00:00:00Z; UTC if no offset is given)
+            remediated_before: Only occurrences fixed at or before this time (same format as remediated_after)
+            target_addresses: Filter by a list of target addresses
+            tag_names: Filter by a list of tag names
+            severity: Filter by severity level (one of 'critical', 'high', 'medium', 'low')
+            offset: Number of occurrences to skip, for paging through results
+        """
+        offset = max(offset, 0)
+        page = api.list_fixed_occurrences(
+            remediated_after=_parse_iso8601_utc(remediated_after) if remediated_after else None,
+            remediated_before=_parse_iso8601_utc(remediated_before) if remediated_before else None,
+            target_addresses=target_addresses,
+            tag_names=tag_names,
+            severity=severity,
+            limit=PAGE_SIZE,
+            offset=offset,
+        )
+        if not page.results:
+            return "No fixed occurrences found"
+
+        end = offset + len(page.results)
+        header = f"Fixed occurrences {offset + 1}-{end} of {page.count}"
+        if page.next:
+            header += f" (call again with offset={end} for more)"
+        lines = [header]
+        for fixed in page.results:
+            address = f"{fixed.affected_host}:{fixed.affected_port}" if fixed.affected_port else fixed.affected_host
+            line = f"{fixed.id} - {fixed.title} ({fixed.severity}) on {address}"
+            if fixed.first_seen_at:
+                line += f", first seen {_format_date(fixed.first_seen_at)}"
+            line += f", fixed {_format_date(fixed.remediated_at)}"
+            lines.append(line)
+        return "\n".join(lines)
 
     @mcp.tool()
     async def get_scanner_output(issue_id: int, occurrence_id: int) -> str:

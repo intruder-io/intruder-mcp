@@ -13,8 +13,13 @@ from .enums import (
     OccurrencesSnoozeReasonEnum, AssessmentScheduleList, AssessmentScheduleListResponse,
     AssessmentScheduleCreateUpdateRequest, PatchedAssessmentScheduleCreateUpdateRequest, ScanFrequencyEnum,
     PaginatedNetworkServiceList, AiPentest, AiPentestRun, PaginatedAiPentestList,
-    PaginatedAiPentestFindingList, PaginatedAiPentestRunList
+    PaginatedAiPentestFindingList, PaginatedAiPentestRunList, PaginatedFixedOccurrenceList
 )
+
+
+# The API reads list filters as one comma-separated value; sent as repeated parameters, only the last is applied.
+def _csv(values: List[Any]) -> str:
+    return ",".join(str(value) for value in values)
 
 
 def _raise_on_error(response: httpx.Response) -> None:
@@ -54,9 +59,10 @@ class IntruderAPI:
     def get_health(self) -> Health:
         return Health(**self.client.get(f"{self.base_url}/health/").json())
 
-    def list_issues(self, severity: Optional[str] = None, snoozed: Optional[bool] = None, 
+    def list_issues(self, severity: Optional[str] = None, snoozed: Optional[bool] = None,
                    issue_ids: Optional[List[int]] = None, tag_names: Optional[List[str]] = None,
-                   target_addresses: Optional[List[str]] = None, limit: Optional[int] = None,
+                   target_addresses: Optional[List[str]] = None, exploit_likelihood: Optional[str] = None,
+                   since: Optional[datetime] = None, limit: Optional[int] = None,
                    offset: Optional[int] = None) -> PaginatedIssueList:
         params = {}
         if severity:
@@ -64,11 +70,15 @@ class IntruderAPI:
         if snoozed is not None:
             params["snoozed"] = snoozed
         if issue_ids:
-            params["issue_ids"] = issue_ids
+            params["issue_ids"] = _csv(issue_ids)
         if tag_names:
-            params["tag_names"] = tag_names
+            params["tag_names"] = _csv(tag_names)
         if target_addresses:
-            params["target_addresses"] = target_addresses
+            params["target_addresses"] = _csv(target_addresses)
+        if exploit_likelihood:
+            params["exploit_likelihood"] = exploit_likelihood
+        if since:
+            params["since"] = since.isoformat()
         if limit:
             params["limit"] = limit
         if offset:
@@ -77,11 +87,13 @@ class IntruderAPI:
 
     def list_issues_all(self, severity: Optional[str] = None, snoozed: Optional[bool] = None,
                        issue_ids: Optional[List[int]] = None, tag_names: Optional[List[str]] = None,
-                       target_addresses: Optional[List[str]] = None) -> Generator[Issue, None, None]:
+                       target_addresses: Optional[List[str]] = None, exploit_likelihood: Optional[str] = None,
+                       since: Optional[datetime] = None) -> Generator[Issue, None, None]:
         offset = 0
         while True:
             response = self.list_issues(severity=severity, snoozed=snoozed, issue_ids=issue_ids,
                                       tag_names=tag_names, target_addresses=target_addresses,
+                                      exploit_likelihood=exploit_likelihood, since=since,
                                       limit=100, offset=offset)
             for issue in response.results:
                 yield issue
@@ -92,14 +104,17 @@ class IntruderAPI:
     def get_issue_occurrences(self, issue_id: int, snoozed: Optional[bool] = None,
                              tag_names: Optional[List[str]] = None,
                              target_addresses: Optional[List[str]] = None,
+                             since: Optional[datetime] = None,
                              limit: Optional[int] = None, offset: Optional[int] = None) -> PaginatedOccurrenceList:
         params = {}
         if snoozed is not None:
             params["snoozed"] = snoozed
         if tag_names:
-            params["tag_names"] = tag_names
+            params["tag_names"] = _csv(tag_names)
         if target_addresses:
-            params["target_addresses"] = target_addresses
+            params["target_addresses"] = _csv(target_addresses)
+        if since:
+            params["since"] = since.isoformat()
         if limit:
             params["limit"] = limit
         if offset:
@@ -108,11 +123,13 @@ class IntruderAPI:
 
     def get_issue_occurrences_all(self, issue_id: int, snoozed: Optional[bool] = None,
                                  tag_names: Optional[List[str]] = None,
-                                 target_addresses: Optional[List[str]] = None) -> Generator[Occurrence, None, None]:
+                                 target_addresses: Optional[List[str]] = None,
+                                 since: Optional[datetime] = None) -> Generator[Occurrence, None, None]:
         offset = 0
         while True:
             response = self.get_issue_occurrences(issue_id, snoozed=snoozed, tag_names=tag_names,
-                                                target_addresses=target_addresses, limit=100, offset=offset)
+                                                target_addresses=target_addresses, since=since,
+                                                limit=100, offset=offset)
             for occurrence in response.results:
                 yield occurrence
             if not response.next:
@@ -157,8 +174,8 @@ class IntruderAPI:
             offset += len(response.results)
 
     def list_scans(self, scan_type: Optional[str] = None, schedule_period: Optional[str] = None,
-                  status: Optional[str] = None, limit: Optional[int] = None,
-                  offset: Optional[int] = None) -> PaginatedScanListList:
+                  status: Optional[str] = None, tag_names: Optional[List[str]] = None,
+                  limit: Optional[int] = None, offset: Optional[int] = None) -> PaginatedScanListList:
         params = {}
         if scan_type:
             params["scan_type"] = scan_type
@@ -166,6 +183,8 @@ class IntruderAPI:
             params["schedule_period"] = schedule_period
         if status:
             params["status"] = status
+        if tag_names:
+            params["tag_names"] = _csv(tag_names)
         if limit:
             params["limit"] = limit
         if offset:
@@ -173,16 +192,40 @@ class IntruderAPI:
         return PaginatedScanListList(**self.client.get(f"{self.base_url}/scans/", params=params).json())
 
     def list_scans_all(self, scan_type: Optional[str] = None, schedule_period: Optional[str] = None,
-                      status: Optional[str] = None) -> Generator[ScanList, None, None]:
+                      status: Optional[str] = None,
+                      tag_names: Optional[List[str]] = None) -> Generator[ScanList, None, None]:
         offset = 0
         while True:
             response = self.list_scans(scan_type=scan_type, schedule_period=schedule_period,
-                                     status=status, limit=100, offset=offset)
+                                     status=status, tag_names=tag_names, limit=100, offset=offset)
             for scan in response.results:
                 yield scan
             if not response.next:
                 break
             offset += len(response.results)
+
+    def list_fixed_occurrences(self, remediated_after: Optional[datetime] = None,
+                               remediated_before: Optional[datetime] = None,
+                               target_addresses: Optional[List[str]] = None,
+                               tag_names: Optional[List[str]] = None, severity: Optional[str] = None,
+                               limit: Optional[int] = None,
+                               offset: Optional[int] = None) -> PaginatedFixedOccurrenceList:
+        params = {}
+        if remediated_after:
+            params["remediated_after"] = remediated_after.isoformat()
+        if remediated_before:
+            params["remediated_before"] = remediated_before.isoformat()
+        if target_addresses:
+            params["target_addresses"] = _csv(target_addresses)
+        if tag_names:
+            params["tag_names"] = _csv(tag_names)
+        if severity:
+            params["severity"] = severity
+        if limit:
+            params["limit"] = limit
+        if offset:
+            params["offset"] = offset
+        return PaginatedFixedOccurrenceList(**self.client.get(f"{self.base_url}/occurrences/fixed/", params=params).json())
 
     def list_targets(self, address: Optional[str] = None, target_status: Optional[str] = None,
                     limit: Optional[int] = None, offset: Optional[int] = None) -> PaginatedTargetList:
