@@ -163,6 +163,7 @@ class ScanList(BaseModel):
     created_at: datetime
     scan_type: ScanTypeEnum
     schedule_period: Optional[SchedulePeriodEnum] = None
+    name: Optional[str] = None
 
 class ScanRequest(BaseModel):
     target_addresses: Optional[List[str]] = None
@@ -185,6 +186,8 @@ class Issue(BaseModel):
     occurrences: Optional[HttpUrl] = None
     exploit_likelihood: Union[ExploitLikelihoodEnum, None]
     cvss_score: Optional[float] = None
+    vulnerability_category: Optional[str] = None
+    first_seen_at: Optional[datetime] = None
 
 class Occurrence(BaseModel):
     id: int
@@ -196,8 +199,20 @@ class Occurrence(BaseModel):
     snoozed: Optional[bool] = None
     snooze_reason: Optional[str] = None
     snooze_until: Optional[date] = None
+    snooze_details: Optional[str] = None
     exploit_likelihood: Union[ExploitLikelihoodEnum, None]
     cvss_score: Optional[float] = None
+    first_seen_at: Optional[datetime] = None
+    cves: Optional[List[str]] = None
+
+class FixedOccurrence(BaseModel):
+    id: int
+    title: str
+    severity: Optional[str] = None
+    affected_host: str
+    affected_port: Optional[int] = None
+    first_seen_at: Optional[datetime] = None
+    remediated_at: datetime
 
 class Licenses(BaseModel):
     total_infrastructure_licenses: int
@@ -261,6 +276,9 @@ class PaginatedIssueList(PaginatedResponse):
 
 class PaginatedOccurrenceList(PaginatedResponse):
     results: List[Occurrence]
+
+class PaginatedFixedOccurrenceList(PaginatedResponse):
+    results: List[FixedOccurrence]
 
 class PaginatedScanListList(PaginatedResponse):
     results: List[ScanList]

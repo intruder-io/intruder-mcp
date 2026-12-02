@@ -326,7 +326,7 @@ If it sits waiting with no error, it has started correctly (it's waiting for a c
 | **Account** | `get_user`, `get_status`, `list_licenses` |
 | **Targets and tags** | `list_targets`, `create_targets`, `delete_target`, `list_tags`, `create_target_tag`, `delete_target_tag` |
 | **Attack surface** | `list_network_services` (open ports, products, versions, TLS certificate expiry) |
-| **Issues** | `list_issues`, `list_occurrences`, `get_scanner_output`, `snooze_occurrence` |
+| **Issues** | `list_issues`, `get_issue`, `list_occurrences`, `list_fixed_occurrences`, `get_scanner_output`, `snooze_occurrence` |
 | **Scans** | `list_scans`, `get_scan`, `create_scan`, `cancel_scan` |
 | **Schedules** | `list_scan_schedules`, `create_scan_schedule`, `update_scan_schedule`, `delete_scan_schedule` |
 | **AI pentests** | `list_ai_pentests`, `get_ai_pentest`, `list_ai_pentest_findings`, `list_ai_pentest_runs`, `get_ai_pentest_run`, `start_ai_pentest_release_test`, `start_ai_pentest_retest`, `cancel_ai_pentest_run` |
